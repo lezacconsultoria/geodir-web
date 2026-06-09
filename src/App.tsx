@@ -133,6 +133,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [stats, setStats] = useState({ total: 0, processed: 0, geolocated: 0, invalid: 0 });
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [agresivo, setAgresivo] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -164,7 +165,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     setDownloadUrl(null);
 
     try {
-      const blob = await processGeocoding(file, '', (msg, prog, st) => {
+      const blob = await processGeocoding(file, { agresivo }, (msg, prog, st) => {
         setStatusMsg(msg);
         setProgress(prog);
         if (st) setStats(st);
@@ -247,6 +248,27 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             </>
           )}
         </div>
+
+        {/* Opciones */}
+        <label style={{
+          marginTop: '1.25rem', display: 'flex', alignItems: 'flex-start', gap: '0.6rem',
+          cursor: 'pointer', userSelect: 'none', fontSize: '0.875rem'
+        }}>
+          <input
+            type="checkbox"
+            checked={agresivo}
+            onChange={e => setAgresivo(e.target.checked)}
+            disabled={isProcessing}
+            style={{ marginTop: '2px', width: '16px', height: '16px', accentColor: '#3b82f6', cursor: 'pointer' }}
+          />
+          <span>
+            <strong style={{ color: 'var(--text-main)' }}>Limpieza agresiva (bases AMEX)</strong>
+            <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '2px' }}>
+              Decodifica artefactos del origen: <code>A</code> intercalada en la altura = dígito <code>5</code> y
+              sufijo <code>L</code> = Local. Activá solo si la base tiene estos errores de codificación.
+            </span>
+          </span>
+        </label>
 
         {/* Actions */}
         <div style={{ marginTop: '1.5rem', display: 'flex', gap: '1rem', justifyContent: 'center', flexWrap: 'wrap' }}>

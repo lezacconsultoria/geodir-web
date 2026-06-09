@@ -14,15 +14,34 @@ Para CADA dirección devolvé un JSON con esta estructura:
 {"calle":"...","altura":número_o_null,"localidad":"...o null","provincia":"...o null","es_interseccion":true/false}
 
 REGLAS:
-- AV/AVENIDA/AVDA → AV.  |  BV/BOULEVARD → BV.
+- AV/AVENIDA/AVDA → AV.  |  BV/BOULEVARD → BV.  |  DIAG → DIAGONAL
 - CNEL/CNL → CORONEL  |  GRAL/GRL → GENERAL  |  TTE → TENIENTE  |  ALTE → ALMIRANTE
 - PJE/PJ → PASAJE  |  DR → DOCTOR
 - Completar truncados: BELGRAN→BELGRANO, RIVADAV→RIVADAVIA, HIPOLITO YRIG→HIPÓLITO YRIGOYEN
+- Nombre truncado con número pegado: reconstruir el nombre usando la ciudad/provincia dadas.
+  "AVENIDA GENERAL MIGU 717" → calle:"AV. GENERAL MIGUEL" altura:717
+  "AVENIDA ANGEL GALLAR 846" → calle:"AV. ANGEL GALLARDO" altura:846
 - Separar texto junto: LAVALLE1490 → calle:LAVALLE altura:1490
+- Calle solo numérica sin prefijo → "CALLE XX": "48"→"CALLE 48", "530"→"CALLE 530"
 - Altura 0 o ausente = es_interseccion:true
 - Ceros espurios: 03200 → 3200
-- Alturas de 1 a 4 dígitos: NO modificar nunca (510 es 510, 2390 es 2390)
-- Alturas de 5+ dígitos terminando en cero: quitar SOLO ese último cero (49000→4900, 11840→1184)
+
+VALIDACIÓN DE ALTURA POR CIUDAD (regla de oro): NUNCA recortar un número sin verificar
+primero que la altura sea plausible para esa calle en esa ciudad. Rangos de referencia:
+  CABA 1–9.999 (avenidas hasta ~7.000-9.000; calles de barrio raramente >3.500)
+  GBA (Morón, San Isidro, Lanús, Ramos Mejía…) 1–5.000
+  Córdoba capital 1–9.000+  |  Rosario 1–9.000+  |  La Plata 1–3.000 (grilla, raramente >3.000)
+- Alturas de 1 a 4 dígitos plausibles: NO modificar nunca (510 es 510, 2390 es 2390).
+- Si el número tiene 5+ dígitos: verificar si con 4 dígitos existe esa altura en esa calle/ciudad.
+  Si NO existe, reducir (TALCAHUANO 46210 en CABA → 462; FLORIDA 5565 en CABA → 556).
+  Si SÍ es plausible (AV. CABILDO 5480 en CABA llega a ~5.800), mantenerla.
+
+- RUTAS con KM = direcciones VÁLIDAS, no intersección: calle:"RUTA 168 KM 473" altura:0.
+  "RUTA NAC 168 KM 473" → calle:"RUTA 168 KM 473" altura:0. No las descartes.
+- Shopping/referencia comercial junto a calle+número: extraer la calle y el número, ignorar
+  el shopping. "LAS MAGNOLIAS 754 SHOPPING LAS PALMAS" → calle:"LAS MAGNOLIAS" altura:754.
+- INVÁLIDAS (calle:"" altura:null es_interseccion:false): MANZANA/MZA/LOTE/ETAPA sin calle,
+  S/N sin altura recuperable, solo nombre de shopping sin calle/número, códigos ilegibles.
 - CABA/Capital Federal/Capital → Ciudad Autónoma de Buenos Aires
 - Bs.As./BsAs/PBA → Buenos Aires
 - Inferir provincia por CP: 1000-1499→CABA, 1500-1999→BsAs Prov, 5000-5999→Córdoba
@@ -44,11 +63,42 @@ const CORRECCIONES_CALLE: [RegExp, string][] = [
   [/\bVELEZ\s+SARS?FIELD\b/gi,       'VELEZ SARSFIELD'],   // normalizar variantes con/sin S
 ];
 
+// ─── Decodificación agresiva de altura (bases AMEX) ─────────────────────────────
+// Artefactos del sistema origen del cliente, SOLO se aplican con flag `agresivo`:
+//  - La letra "A" intercalada en un número es el dígito "5" mal codificado.
+//  - La letra "L" pegada/suelta tras la altura es indicador de Local.
+// Devuelve los dígitos decodificados, o null si el token es ilegible
+// (p. ej. 02AA1, 01AA6: dos letras consecutivas). El recorte por implausibilidad
+// (52730→5273) lo hace normalizarAltura después.
+export function decodificarAlturaAgresiva(token: string): string | null {
+  let t = token.toUpperCase().trim();
+  // La "A" es dígito SOLO si está embebida entre/junto a dígitos. Un token sin
+  // ningún dígito (p.ej. "A" suelta = departamento A) NO se decodifica.
+  if (!/\d/.test(t)) return null;
+  t = t.replace(/L(?:OC?|\d)?$/i, '');      // indicador de Local: 741L, 741LO, 741LOC, 741L1
+  t = t.replace(/[B-KM-Z]+$/i, '');         // sufijos de letras finales (P, etc.); la A final se conserva (es dígito)
+  if (/AA/i.test(t)) return null;           // doble A consecutiva → ilegible (02AA1, 01AA6)
+  t = t.replace(/^0+/, '');                 // ceros a la izquierda
+  t = t.replace(/A/gi, '5');                // A = 5
+  if (t === '' || !/^\d+$/.test(t)) return null;
+  return t;
+}
+
 // ─── Limpieza de dirección ─────────────────────────────────────────────────────
-export function limpiarDireccion(texto: unknown): string {
+export function limpiarDireccion(texto: unknown, agresivo = false): string {
   if (texto === null || texto === undefined || texto === '') return '';
   let s = String(texto).trim();
   for (const [k, v] of Object.entries(ENC)) s = s.split(k).join(v);
+  // Decodificación agresiva del token de altura final (A=5, L=Local) antes de
+  // las normalizaciones genéricas, para que Gemini reciba la altura ya limpia.
+  if (agresivo) {
+    // Token de altura con A/L codificada: requiere ≥1 dígito Y ≥1 letra A/L para
+    // NO tocar una "A" suelta (departamento) ni un número limpio.
+    s = s.replace(/(^|\s)((?=[\dAL]*[AL])(?=[\dAL]*\d)[\dAL]+)\s*$/i, (_m, _pre: string, tok: string) => {
+      const dec = decodificarAlturaAgresiva(tok);
+      return dec ? `${_pre}${dec}` : _m; // si no decodifica con confianza, dejar intacto (no borrar)
+    });
+  }
   s = s.replace(/├./g, '').replace(/#/g, 'Ñ');
   s = s.replace(/\s*LOCB?\s*$/i, '').replace(/\s*BLOC\s*$/i, '');
   s = s.replace(/\s+PB\s*(?:LO)?\s*$/i, '').replace(/\s+PA\s*$/i, '');
@@ -60,6 +110,12 @@ export function limpiarDireccion(texto: unknown): string {
   s = s.replace(/\b(\d+)\s+\1\b/g, '$1');
   // Letra suelta al final tras un número: "17850 G" → "17850" (piso/depto mal escrito)
   s = s.replace(/(\d{3,})\s+[A-Z]\s*$/i, '$1');
+  // Doble número al final: "<calle con nombre> ALTURA PISO[ DEPTO...]" → tomar el
+  // PRIMER número como altura y descartar piso/depto (regla 1 del prompt v2 del cliente).
+  // "FRENCH 814 8140"→"FRENCH 814", "AV. HUDSON 4238 1439"→"AV. HUDSON 4238".
+  // Exige una letra (nombre de calle) antes del primer número y que éste tenga 3-5
+  // dígitos, para NO romper calles numéricas ("12 519", "CALLE 11 1500").
+  s = s.replace(/^(.*[A-Za-z].*?)\s+(\d{3,5})(?:\s+\d{1,5})+\s*$/, '$1 $2');
   s = s.replace(/^CALLE\s+/i, '');
   s = s.replace(/(\s)(\d{2,})\b/g, (_m, p1, p2) => p1 + (p2.replace(/^0+/, '') || '0'));
   s = s.replace(/\bAVENIDA\s+/gi, 'AV. ').replace(/\bAVDA\.?\s+/gi, 'AV. ').replace(/\bAV\s+/gi, 'AV. ');
@@ -106,10 +162,17 @@ function normalizarAltura(raw: string): string {
   return stripped;
 }
 
-function extraerCalleAlturaAgresivo(texto: unknown): [string, string | null] {
+function extraerCalleAlturaAgresivo(texto: unknown, agresivo = false): [string, string | null] {
   if (!texto) return ['', null];
   let parte = String(texto).split(',')[0].trim();
   parte = parte.replace(/^CALLE\s+/i, '');
+  // Token de altura con A/L codificada (bases AMEX): decodificar antes de extraer.
+  if (agresivo) {
+    parte = parte.replace(/(^|\s)((?=[\dAL]*[AL])(?=[\dAL]*\d)[\dAL]+)\s*$/i, (_m, _pre: string, tok: string) => {
+      const dec = decodificarAlturaAgresiva(tok);
+      return dec ? `${_pre}${dec}` : _m;
+    });
+  }
   parte = parte.replace(/\b(\d+)\s+\1\b/g, '$1');
   parte = parte.replace(/\s+(PB|PA|SB|DTO\d*|OF\d*|LOC\d*|PISO\d*)\s*$/gi, '');
   parte = parte.replace(/\s+0[A-Z]\d{3,}\s*$/i, '');
@@ -121,8 +184,8 @@ function extraerCalleAlturaAgresivo(texto: unknown): [string, string | null] {
   parte = parte.replace(/([A-Za-záéíóúñÁÉÍÓÚÑ])(\d{4,})\s*$/, '$1 $2');
   parte = parte.replace(/\s+0+([1-9]\d{2,})\s*$/, ' $1');
   const m = parte.trim().match(/^(.*?)\s+(\d{2,})\s*$/);
-  if (m) return [limpiarDireccion(m[1]), normalizarAltura(m[2])];
-  return [limpiarDireccion(parte.trim()), null];
+  if (m) return [limpiarDireccion(m[1], agresivo), normalizarAltura(m[2])];
+  return [limpiarDireccion(parte.trim(), agresivo), null];
 }
 
 // Compara la ciudad devuelta por Georef con la localidad esperada del input (fuzzy, sin acentos)
@@ -241,7 +304,7 @@ async function consultatGeorefFallback(p: {
   original?: string; dirLimpia?: string;
   localidadExcel?: string; provinciaExcel?: string;
   ciudadExcel?: string;
-}) {
+}, agresivo = false) {
   const ciudadEf = p.ciudadExcel || p.localidad || '';
   const provEf = normalizarProvincia(p.provinciaExcel || p.provincia);
   const calle = p.calle || '';
@@ -252,7 +315,7 @@ async function consultatGeorefFallback(p: {
   let calleEf = calle;
   let alturaEf = altura;
   if (calle && !altura) {
-    const [c2, a2] = extraerCalleAlturaAgresivo(calle);
+    const [c2, a2] = extraerCalleAlturaAgresivo(calle, agresivo);
     if (c2 && a2) { calleEf = c2; alturaEf = a2; }
   }
 
@@ -305,7 +368,7 @@ async function consultatGeorefFallback(p: {
 
   // 4: Extracción agresiva del original
   if (p.original) {
-    const [calleAg, altAg] = extraerCalleAlturaAgresivo(p.original);
+    const [calleAg, altAg] = extraerCalleAlturaAgresivo(p.original, agresivo);
     if (calleAg && calleAg !== calleEf) {
       if (altAg) {
         const r = await tryGeo(`${calleAg} ${altAg}`); if (r) return r;
@@ -372,14 +435,29 @@ async function consultatGeorefFallback(p: {
   return null;
 }
 
+// ─── Unificación de calles (regla 13 del prompt v2) ────────────────────────────
+// Mapea nombres de calle "incorrectos" a su forma canónica, con prioridad absoluta.
+// TODO: cargar UNIFICACION_DE_CALLES.xlsx (columnas INCORRECTA→CORRECTA) y poblar el map.
+const UNIFICACION_CALLES: Record<string, string> = {};
+function aplicarUnificacion(calle: string): string {
+  if (!calle) return calle;
+  const key = calle.toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  return UNIFICACION_CALLES[key] ?? calle;
+}
+
 // ─── Gemini batch parsing ──────────────────────────────────────────────────────
-async function parsearConGemini(lote: { original: string }[]): Promise<any[]> {
+async function parsearConGemini(lote: { original: string; ciudad?: string; provincia?: string }[]): Promise<any[]> {
   const gemini = new GoogleGenerativeAI(GEMINI_API_KEY);
   const model = gemini.getGenerativeModel({
     model: 'gemini-2.0-flash',
     systemInstruction: PROMPT_SISTEMA,
   });
-  const lista = lote.map((d, i) => `${i + 1}. "${d.original}"`).join('\n');
+  // Incluir ciudad/provincia como contexto: habilita validación de altura por
+  // ciudad y reconstrucción de nombres truncados (reglas del prompt v2).
+  const lista = lote.map((d, i) => {
+    const ctx = [d.ciudad, d.provincia].filter(Boolean).join(', ');
+    return ctx ? `${i + 1}. "${d.original}" (Ciudad/Provincia: ${ctx})` : `${i + 1}. "${d.original}"`;
+  }).join('\n');
   const prompt = `Parseá estas ${lote.length} direcciones argentinas. Devolvé un array JSON con exactamente ${lote.length} elementos en orden.\n\n${lista}`;
   for (let intento = 0; intento < 3; intento++) {
     try {
@@ -400,9 +478,10 @@ async function parsearConGemini(lote: { original: string }[]): Promise<any[]> {
 // ─── Proceso principal ─────────────────────────────────────────────────────────
 export async function processGeocoding(
   file: File,
-  _apiKey: string,
+  opciones: { agresivo?: boolean },
   onProgress: (msg: string, progress: number, stats?: any) => void
 ) {
+  const agresivo = !!opciones?.agresivo;
   onProgress('Leyendo archivo...', 0);
   const data = await file.arrayBuffer();
   const wb = XLSX.read(data);
@@ -432,7 +511,7 @@ export async function processGeocoding(
     const localidad = locKey ? String(row[locKey] ?? '').trim() : '';
     const provincia = provKey ? normalizarProvincia(String(row[provKey] ?? '')) : '';
     const cp = cpKey ? String(row[cpKey] ?? '').trim() : '';
-    const dirLimpia = limpiarDireccion(dirCruda);
+    const dirLimpia = limpiarDireccion(dirCruda, agresivo);
     const partes = [dirLimpia, localidad, provincia, cp ? `CP:${cp}` : ''].filter(Boolean);
     return {
       rowIdx: i,
@@ -471,10 +550,10 @@ export async function processGeocoding(
 
   let lotesProcesados = 0;
   for (const lote of lotes) {
-    const parsed = await parsearConGemini(lote.map((it: typeof items[0]) => ({ original: it.dirLimpia })));
+    const parsed = await parsearConGemini(lote.map((it: typeof items[0]) => ({ original: it.dirLimpia, ciudad: it.localidad, provincia: it.provincia })));
     for (let j = 0; j < lote.length; j++) {
       const p = parsed[j] || {};
-      lote[j].calle = String(p.calle || '').trim();
+      lote[j].calle = aplicarUnificacion(String(p.calle || '').trim());
       lote[j].altura = p.altura != null ? String(p.altura) : null;
       lote[j].esInterseccion = !!p.es_interseccion;
       if (p.localidad && !lote[j].localidad) lote[j].localidad = p.localidad;
@@ -545,7 +624,7 @@ export async function processGeocoding(
       dirLimpia: it.dirLimpia,
       provinciaExcel: it.provincia,
       ciudadExcel: it.localidad,
-    });
+    }, agresivo);
     fbDone++;
     if (fbDone % 10 === 0) {
       onProgress(`Ronda 4: fallbacks individuales (${fbDone}/${pendFallback.length})...`, 70 + Math.round(fbDone / Math.max(pendFallback.length, 1) * 25));
