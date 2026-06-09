@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import XLSXStyle from 'xlsx-js-style';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { UNIFICACION_CALLES } from './unificacionCalles';
 
 
 const GEMINI_API_KEY = 'AIzaSyAERwqK6KuOmhJtne0mDbqnh9iO-Ao6__4';
@@ -437,11 +438,10 @@ async function consultatGeorefFallback(p: {
 
 // ─── Unificación de calles (regla 13 del prompt v2) ────────────────────────────
 // Mapea nombres de calle "incorrectos" a su forma canónica, con prioridad absoluta.
-// TODO: cargar UNIFICACION_DE_CALLES.xlsx (columnas INCORRECTA→CORRECTA) y poblar el map.
-const UNIFICACION_CALLES: Record<string, string> = {};
+// El mapa se autogenera desde UNIFICACION-DE-CALLES.csv (ver gen_unif.py).
 function aplicarUnificacion(calle: string): string {
   if (!calle) return calle;
-  const key = calle.toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  const key = calle.toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
   return UNIFICACION_CALLES[key] ?? calle;
 }
 
