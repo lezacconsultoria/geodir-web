@@ -8,6 +8,19 @@ const GEMINI_API_KEY = 'AIzaSyAERwqK6KuOmhJtne0mDbqnh9iO-Ao6__4';
 const GEOREF_URL = 'https://apis.datos.gob.ar/georef/api/direcciones';
 const BATCH_GEMINI = 80;
 
+// ─── Tipos de salida del panel de resultados ───────────────────────────────────
+export interface PuntoGeo {
+  lat: number; lng: number;
+  calle: string; altura: string; ciudad: string; provincia: string; original: string;
+}
+export interface ResultadoGeocoding {
+  blob: Blob;
+  puntos: PuntoGeo[];
+  porProvincia: { provincia: string; count: number }[];
+  porEstatus: { geolocalizada: number; interseccion: number; noValida: number };
+  stats: { total: number; processed: number; geolocated: number; invalid: number };
+}
+
 // ─── Prompt experto (igual al app.py) ─────────────────────────────────────────
 const PROMPT_SISTEMA = `Sos un experto en direcciones de Argentina. Tu única tarea es parsear direcciones sucias y normalizarlas.
 
@@ -480,7 +493,7 @@ export async function processGeocoding(
   file: File,
   opciones: { agresivo?: boolean },
   onProgress: (msg: string, progress: number, stats?: any) => void
-) {
+): Promise<ResultadoGeocoding> {
   const agresivo = !!opciones?.agresivo;
   onProgress('Leyendo archivo...', 0);
   const data = await file.arrayBuffer();
@@ -699,12 +712,33 @@ export async function processGeocoding(
 
   const sheetData: any[][] = [HEADERS.map(h => ({ v: h, t: 's', s: STYLE_HEADER }))];
 
+  // Datos para el panel de resultados (mapa, últimas filas, resumen por provincia)
+  const puntos: PuntoGeo[] = [];
+  const conteoProvincia: Record<string, number> = {};
+  const porEstatus = { geolocalizada: 0, interseccion: 0, noValida: 0 };
+
   for (const it of items) {
     const r = it.resultado;
     // Validar que Georef efectivamente haya devuelto una altura, sino es una geolocalización incompleta (a nivel calle)
     const tieneAlturaGeoref = r && r.altura != null && String(r.altura).trim() !== '';
     const estatus = tieneAlturaGeoref ? 'Geolocalizada' : ((it as any).forzarNoValida ? 'No Valida' : (it.esInterseccion ? 'Intersección' : 'No Valida'));
     const s = makeRowStyle(estatus);
+
+    const calleFinal = tieneAlturaGeoref ? (r.calle || it.calle || '') : (it.calle || '');
+    const alturaFinal = tieneAlturaGeoref ? (r.altura || it.altura || '') : (it.altura || '');
+    const ciudadFinal = tieneAlturaGeoref ? (r.ciudad || '') : '';
+    const provFinal = tieneAlturaGeoref ? (r.provincia || '') : '';
+    if (tieneAlturaGeoref) {
+      const lat = parseFloat(r.lat), lng = parseFloat(r.lng);
+      if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+        puntos.push({ lat, lng, calle: calleFinal, altura: String(alturaFinal), ciudad: ciudadFinal, provincia: provFinal, original: it.original });
+      }
+      if (provFinal) conteoProvincia[provFinal] = (conteoProvincia[provFinal] || 0) + 1;
+    }
+    if (estatus === 'Geolocalizada') porEstatus.geolocalizada++;
+    else if (estatus === 'Intersección') porEstatus.interseccion++;
+    else porEstatus.noValida++;
+
     sheetData.push([
       ...(tieneGuia ? [{ v: it.guia, t: 's', s }] : []),
       { v: it.original, t: 's', s },
@@ -727,5 +761,17 @@ export async function processGeocoding(
 
   onProgress('¡Proceso completado!', 100, stats);
   const wbout = XLSXStyle.write(xlsxWb, { bookType: 'xlsx', type: 'array' });
-  return new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+  const porProvincia = Object.entries(conteoProvincia)
+    .map(([provincia, count]) => ({ provincia, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    blob,
+    puntos,
+    porProvincia,
+    porEstatus,
+    stats,
+  };
 }

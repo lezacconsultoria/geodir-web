@@ -1,6 +1,48 @@
 import React, { useState, useRef } from 'react';
-import { UploadCloud, FileSpreadsheet, MapPin, Download, Loader2, LogIn, LogOut, User, Lock, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { UploadCloud, FileSpreadsheet, MapPin, Download, Loader2, LogIn, LogOut, User, Lock, AlertCircle, CheckCircle2, Map as MapIcon, BarChart3, History, PieChart, Trash2 } from 'lucide-react';
 import { processGeocoding } from './lib/geo';
+import type { PuntoGeo } from './lib/geo';
+import { ResultsMap } from './components/ResultsMap';
+
+// Historial de corridas (persistido en localStorage)
+interface Corrida {
+  id: number;
+  fecha: string;
+  archivo: string;
+  total: number;
+  geolocalizadas: number;
+  noValidas: number;
+  tasa: number;
+}
+interface DetalleCorrida {
+  puntos: PuntoGeo[];
+  porProvincia: { provincia: string; count: number }[];
+  porEstatus: { geolocalizada: number; interseccion: number; noValida: number };
+}
+const HIST_KEY = 'geodir_historial';
+const DET_KEY = 'geodir_historial_detalle';
+
+function cargarHistorial(): Corrida[] {
+  try { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { return []; }
+}
+function guardarHistorial(h: Corrida[]) {
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); } catch { /* ignorar */ }
+}
+function cargarDetalles(): Record<number, DetalleCorrida> {
+  try { return JSON.parse(localStorage.getItem(DET_KEY) || '{}'); } catch { return {}; }
+}
+// Guarda los detalles; si se excede la cuota, descarta los más viejos hasta que entre.
+function guardarDetalles(d: Record<number, DetalleCorrida>) {
+  const obj = { ...d };
+  for (;;) {
+    try { localStorage.setItem(DET_KEY, JSON.stringify(obj)); return; }
+    catch {
+      const ids = Object.keys(obj).map(Number).sort((a, b) => a - b);
+      if (ids.length === 0) { try { localStorage.removeItem(DET_KEY); } catch { /* */ } return; }
+      delete obj[ids[0]];
+    }
+  }
+}
 
 const CREDENTIALS = { user: 'admin', pass: 'admin' };
 
@@ -124,6 +166,57 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
   );
 }
 
+// ─── Donut de estatus ─────────────────────────────────────────────────────────
+function DonutEstatus({ data }: { data: { geolocalizada: number; interseccion: number; noValida: number } }) {
+  const segs = [
+    { label: 'Geolocalizadas', value: data.geolocalizada, color: '#34d399' },
+    { label: 'Intersección', value: data.interseccion, color: '#fbbf24' },
+    { label: 'No Válidas', value: data.noValida, color: '#f87171' },
+  ].filter(s => s.value > 0);
+  const total = segs.reduce((a, s) => a + s.value, 0) || 1;
+  const pctExito = Math.round((data.geolocalizada / total) * 100);
+  const R = 52, C = 2 * Math.PI * R;
+  let offset = 0;
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '1.75rem', flexWrap: 'wrap' }}>
+      <svg width="150" height="150" viewBox="0 0 140 140" style={{ flexShrink: 0 }}>
+        <circle cx="70" cy="70" r={R} fill="none" stroke="var(--border)" strokeWidth="20" />
+        {segs.map(s => {
+          const len = (s.value / total) * C;
+          const el = (
+            <circle
+              key={s.label}
+              cx="70" cy="70" r={R} fill="none"
+              stroke={s.color} strokeWidth="20"
+              strokeDasharray={`${len} ${C - len}`}
+              strokeDashoffset={-offset}
+              transform="rotate(-90 70 70)"
+              strokeLinecap="butt"
+            />
+          );
+          offset += len;
+          return el;
+        })}
+        <text x="70" y="64" textAnchor="middle" fill="#f8fafc" fontSize="26" fontWeight="800">{pctExito}%</text>
+        <text x="70" y="84" textAnchor="middle" fill="#94a3b8" fontSize="11">éxito</text>
+      </svg>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', flex: 1, minWidth: '140px' }}>
+        {segs.map(s => (
+          <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.85rem' }}>
+            <span style={{ width: '11px', height: '11px', borderRadius: '3px', background: s.color, flexShrink: 0 }} />
+            <span style={{ color: 'var(--text-muted)', flex: 1 }}>{s.label}</span>
+            <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>{s.value.toLocaleString('es-AR')}</span>
+            <span style={{ color: 'var(--text-muted)', width: '42px', textAlign: 'right' }}>
+              {Math.round((s.value / total) * 100)}%
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── Main App ─────────────────────────────────────────────────────────────────
 function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -134,7 +227,26 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [agresivo, setAgresivo] = useState(false);
+  const [puntos, setPuntos] = useState<PuntoGeo[]>([]);
+  const [porProvincia, setPorProvincia] = useState<{ provincia: string; count: number }[]>([]);
+  const [porEstatus, setPorEstatus] = useState<{ geolocalizada: number; interseccion: number; noValida: number } | null>(null);
+  const [historial, setHistorial] = useState<Corrida[]>(cargarHistorial);
+  const [detIds, setDetIds] = useState<Set<number>>(() => new Set(Object.keys(cargarDetalles()).map(Number)));
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Muestra en el panel el mapa/gráficos de una corrida guardada
+  const verCorrida = (c: Corrida) => {
+    const det = cargarDetalles()[c.id];
+    if (!det) return;
+    setPuntos(det.puntos);
+    setPorProvincia(det.porProvincia);
+    setPorEstatus(det.porEstatus);
+    setStats({ total: c.total, processed: c.total, geolocated: c.geolocalizadas, invalid: c.noValidas });
+    setSelectedId(c.id);
+    setDone(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -163,15 +275,45 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     setIsProcessing(true);
     setDone(false);
     setDownloadUrl(null);
+    setPuntos([]);
+    setPorProvincia([]);
+    setPorEstatus(null);
 
     try {
-      const blob = await processGeocoding(file, { agresivo }, (msg, prog, st) => {
+      const res = await processGeocoding(file, { agresivo }, (msg, prog, st) => {
         setStatusMsg(msg);
         setProgress(prog);
         if (st) setStats(st);
       });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(res.blob);
       setDownloadUrl(url);
+      setPuntos(res.puntos);
+      setPorProvincia(res.porProvincia);
+      setPorEstatus(res.porEstatus);
+      const id = Date.now();
+      const corrida: Corrida = {
+        id,
+        fecha: new Date().toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        archivo: file.name,
+        total: res.stats.total,
+        geolocalizadas: res.stats.geolocated,
+        noValidas: res.stats.invalid,
+        tasa: res.stats.total > 0 ? Math.round((res.stats.geolocated / res.stats.total) * 100) : 0,
+      };
+      setHistorial(prev => {
+        const next = [corrida, ...prev].slice(0, 10);
+        guardarHistorial(next);
+        // Guardar el detalle de esta corrida y conservar solo los de las corridas vigentes
+        const prevDet = cargarDetalles();
+        const nextDet: Record<number, DetalleCorrida> = {
+          [id]: { puntos: res.puntos, porProvincia: res.porProvincia, porEstatus: res.porEstatus },
+        };
+        for (const c of next) if (c.id !== id && prevDet[c.id]) nextDet[c.id] = prevDet[c.id];
+        guardarDetalles(nextDet);
+        setDetIds(new Set(Object.keys(cargarDetalles()).map(Number)));
+        return next;
+      });
+      setSelectedId(id);
       setStatusMsg('¡Proceso completado exitosamente!');
       setDone(true);
     } catch (err) {
@@ -185,7 +327,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const pct = stats.total > 0 ? Math.round((stats.geolocated / stats.total) * 100) : 0;
 
   return (
-    <div className="container">
+    <div className="container container-wide">
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2.5rem', animation: 'fadeInDown 0.6s ease-out' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -325,6 +467,122 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </div>
         )}
       </div>
+
+      {/* Panel de resultados */}
+      {done && (
+        <div className="results-grid">
+          {/* Donut de estatus */}
+          {porEstatus && (
+            <div className="card">
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.5rem' }}>
+                <PieChart size={18} color="#60a5fa" /> Distribución por estatus
+              </h2>
+              <DonutEstatus data={porEstatus} />
+            </div>
+          )}
+
+          {/* Resumen por provincia */}
+          {porProvincia.length > 0 && (
+            <div className="card">
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.5rem' }}>
+                <BarChart3 size={18} color="#60a5fa" /> Geolocalizadas por provincia
+              </h2>
+              {(() => {
+                const top = porProvincia.slice(0, 6);
+                const max = Math.max(...top.map(p => p.count));
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+                    {top.map(p => (
+                      <div key={p.provincia} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.85rem' }}>
+                        <span style={{ width: '150px', flexShrink: 0, color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={p.provincia}>
+                          {p.provincia}
+                        </span>
+                        <div style={{ flex: 1, background: 'var(--border)', borderRadius: '6px', height: '18px', overflow: 'hidden' }}>
+                          <div style={{ width: `${(p.count / max) * 100}%`, height: '100%', background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', borderRadius: '6px' }} />
+                        </div>
+                        <span style={{ width: '52px', textAlign: 'right', fontWeight: 700, color: 'var(--text-main)' }}>{p.count}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Mapa */}
+          {puntos.length > 0 && (
+            <div className="card span-2">
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.25rem' }}>
+                <MapIcon size={18} color="#60a5fa" /> Mapa de puntos
+                <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  {puntos.length.toLocaleString('es-AR')} puntos
+                </span>
+              </h2>
+              <ResultsMap puntos={puntos} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Historial de corridas (persistente) */}
+      {historial.length > 0 && (
+        <div className="card">
+          <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.25rem' }}>
+            <History size={18} color="#60a5fa" /> Últimas {historial.length} corridas
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 400, marginLeft: '0.5rem' }}>· hacé clic en una fila para verla</span>
+            <button
+              onClick={() => { setHistorial([]); guardarHistorial([]); guardarDetalles({}); setDetIds(new Set()); setSelectedId(null); }}
+              title="Borrar historial"
+              style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-muted)', borderRadius: '0.4rem', padding: '0.3rem 0.6rem', fontSize: '0.78rem', cursor: 'pointer' }}
+            >
+              <Trash2 size={13} /> Limpiar
+            </button>
+          </h2>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+              <thead>
+                <tr style={{ color: 'var(--text-muted)', textAlign: 'left' }}>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600 }}>Fecha</th>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600 }}>Base</th>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600, textAlign: 'right' }}>Total</th>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600, textAlign: 'right' }}>Geolocalizadas</th>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600, textAlign: 'right' }}>No Válidas</th>
+                  <th style={{ padding: '0.5rem 0.6rem', fontWeight: 600, textAlign: 'right' }}>Tasa</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historial.map(c => {
+                  const verdisponible = detIds.has(c.id);
+                  const seleccionada = c.id === selectedId;
+                  return (
+                  <tr
+                    key={c.id}
+                    onClick={() => verdisponible && verCorrida(c)}
+                    title={verdisponible ? 'Ver mapa y gráficos de esta corrida' : 'Detalle no disponible (limpiado por espacio)'}
+                    style={{
+                      borderTop: '1px solid var(--border)',
+                      cursor: verdisponible ? 'pointer' : 'default',
+                      background: seleccionada ? 'rgba(59,130,246,0.12)' : 'transparent',
+                    }}
+                  >
+                    <td style={{ padding: '0.55rem 0.6rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{c.fecha}</td>
+                    <td style={{ padding: '0.55rem 0.6rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', maxWidth: '320px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.archivo}>
+                      <FileSpreadsheet size={14} color="#60a5fa" style={{ flexShrink: 0 }} /> {c.archivo}
+                    </td>
+                    <td style={{ padding: '0.55rem 0.6rem', color: 'var(--text-main)', textAlign: 'right', fontWeight: 600 }}>{c.total.toLocaleString('es-AR')}</td>
+                    <td style={{ padding: '0.55rem 0.6rem', color: '#34d399', textAlign: 'right', fontWeight: 600 }}>{c.geolocalizadas.toLocaleString('es-AR')}</td>
+                    <td style={{ padding: '0.55rem 0.6rem', color: '#f87171', textAlign: 'right', fontWeight: 600 }}>{c.noValidas.toLocaleString('es-AR')}</td>
+                    <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>
+                      <span className={`status-badge ${c.tasa >= 80 ? 'success' : c.tasa >= 50 ? 'warning' : 'error'}`}>{c.tasa}%</span>
+                    </td>
+                  </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
     </div>
