@@ -1,10 +1,9 @@
-import * as XLSX from 'xlsx';
-import XLSXStyle from 'xlsx-js-style';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { UNIFICACION_CALLES } from './unificacionCalles';
 
-
-const GEMINI_API_KEY = 'AIzaSyAERwqK6KuOmhJtne0mDbqnh9iO-Ao6__4';
+// La key vive en variables de entorno (VITE_GEMINI_API_KEY), no en el código.
+// Aviso: en una app sin backend termina igual en el bundle; la protección real
+// requiere un proxy del lado servidor. Restringí la key por dominio/cuota.
+const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY ?? '';
 const GEOREF_URL = 'https://apis.datos.gob.ar/georef/api/direcciones';
 const BATCH_GEMINI = 80;
 
@@ -460,6 +459,7 @@ function aplicarUnificacion(calle: string): string {
 
 // ─── Gemini batch parsing ──────────────────────────────────────────────────────
 async function parsearConGemini(lote: { original: string; ciudad?: string; provincia?: string }[]): Promise<any[]> {
+  const { GoogleGenerativeAI } = await import('@google/generative-ai');
   const gemini = new GoogleGenerativeAI(GEMINI_API_KEY);
   const model = gemini.getGenerativeModel({
     model: 'gemini-2.0-flash',
@@ -494,12 +494,23 @@ export async function processGeocoding(
   opciones: { agresivo?: boolean },
   onProgress: (msg: string, progress: number, stats?: any) => void
 ): Promise<ResultadoGeocoding> {
+  if (!GEMINI_API_KEY) {
+    throw new Error('Falta la API key de Gemini. Configurá VITE_GEMINI_API_KEY en el archivo .env.');
+  }
   const agresivo = !!opciones?.agresivo;
   onProgress('Leyendo archivo...', 0);
+  const XLSX = await import('xlsx');
   const data = await file.arrayBuffer();
-  const wb = XLSX.read(data);
+  let wb: import('xlsx').WorkBook;
+  try {
+    wb = XLSX.read(data);
+  } catch {
+    throw new Error('No se pudo leer el archivo. Verificá que sea un .CSV o .XLSX válido.');
+  }
   const sheet = wb.Sheets[wb.SheetNames[0]];
+  if (!sheet) throw new Error('El archivo no tiene ninguna hoja con datos.');
   const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  if (rows.length === 0) throw new Error('El archivo no contiene filas de datos.');
 
   const hdrs = Object.keys(rows[0] || {});
   const normalizeHdr = (h: string) => h.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -674,6 +685,7 @@ export async function processGeocoding(
   }
 
   onProgress('Generando Excel con formato...', 97);
+  const XLSXStyle = (await import('xlsx-js-style')).default;
 
   // ── Columnas de salida ────────────────────────────────────────────
   // Si hay columna guía, va primero; si no, la dirección original es la primera

@@ -1,8 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, lazy, Suspense } from 'react';
 import { UploadCloud, FileSpreadsheet, MapPin, Download, Loader2, LogIn, LogOut, User, Lock, AlertCircle, CheckCircle2, Map as MapIcon, BarChart3, History, PieChart, Trash2 } from 'lucide-react';
 import { processGeocoding } from './lib/geo';
 import type { PuntoGeo } from './lib/geo';
-import { ResultsMap } from './components/ResultsMap';
+
+// Carga diferida: Leaflet solo se descarga cuando hay resultados que mostrar.
+const ResultsMap = lazy(() => import('./components/ResultsMap').then(m => ({ default: m.ResultsMap })));
 
 // Historial de corridas (persistido en localStorage)
 interface Corrida {
@@ -44,7 +46,10 @@ function guardarDetalles(d: Record<number, DetalleCorrida>) {
   }
 }
 
-const CREDENTIALS = { user: 'admin', pass: 'admin' };
+const CREDENTIALS = {
+  user: import.meta.env.VITE_APP_USER ?? 'admin',
+  pass: import.meta.env.VITE_APP_PASS ?? 'admin',
+};
 
 // ─── Login Screen ─────────────────────────────────────────────────────────────
 function LoginScreen({ onLogin }: { onLogin: () => void }) {
@@ -234,6 +239,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [detIds, setDetIds] = useState<Set<number>>(() => new Set(Object.keys(cargarDetalles()).map(Number)));
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filtroProv, setFiltroProv] = useState('');
+  const [procError, setProcError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Muestra en el panel el mapa/gráficos de una corrida guardada
@@ -281,6 +287,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     setPorProvincia([]);
     setPorEstatus(null);
     setFiltroProv('');
+    setProcError('');
 
     try {
       const res = await processGeocoding(file, { agresivo }, (msg, prog, st) => {
@@ -321,7 +328,9 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
       setDone(true);
     } catch (err) {
       console.error(err);
-      setStatusMsg('Error durante el procesamiento. Revisa la consola.');
+      setProcError(err instanceof Error ? err.message : 'Error durante el procesamiento.');
+      setStatusMsg('');
+      setProgress(0);
     } finally {
       setIsProcessing(false);
     }
@@ -431,8 +440,24 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           )}
         </div>
 
+        {/* Error */}
+        {procError && (
+          <div style={{
+            marginTop: '1.5rem', display: 'flex', alignItems: 'flex-start', gap: '10px',
+            background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)',
+            borderRadius: '0.5rem', padding: '0.85rem 1rem', color: '#f87171', fontSize: '0.875rem',
+          }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+            <div style={{ flex: 1 }}>
+              <strong>No se pudo completar el proceso.</strong>
+              <div style={{ marginTop: '2px', color: '#fca5a5' }}>{procError}</div>
+            </div>
+            <button onClick={() => setProcError('')} style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: '1.1rem', lineHeight: 1 }}>×</button>
+          </div>
+        )}
+
         {/* Progress */}
-        {(isProcessing || progress > 0) && (
+        {!procError && (isProcessing || progress > 0) && (
           <div className="progress-container">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
               <span style={{ fontSize: '0.875rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -537,7 +562,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                 </span>
               </h2>
               {puntosFiltrados.length > 0
-                ? <ResultsMap puntos={puntosFiltrados} />
+                ? <Suspense fallback={<div style={{ height: '440px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}><Loader2 size={22} style={{ animation: 'spin 1s linear infinite' }} /></div>}><ResultsMap puntos={puntosFiltrados} /></Suspense>
                 : <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No hay puntos en {filtroProv}.</p>}
             </div>
             );
@@ -611,9 +636,14 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 }
 
 // ─── Root ─────────────────────────────────────────────────────────────────────
-export default function App() {
-  const [logged, setLogged] = useState(false);
+const AUTH_KEY = 'geodir_auth';
 
-  if (!logged) return <LoginScreen onLogin={() => setLogged(true)} />;
-  return <Dashboard onLogout={() => setLogged(false)} />;
+export default function App() {
+  const [logged, setLogged] = useState(() => sessionStorage.getItem(AUTH_KEY) === '1');
+
+  const login = () => { sessionStorage.setItem(AUTH_KEY, '1'); setLogged(true); };
+  const logout = () => { sessionStorage.removeItem(AUTH_KEY); setLogged(false); };
+
+  if (!logged) return <LoginScreen onLogin={login} />;
+  return <Dashboard onLogout={logout} />;
 }

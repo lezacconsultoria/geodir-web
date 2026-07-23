@@ -1,3 +1,16 @@
+# Env / secretos
+.env
+.env.local
+.env.*.local
+
+# Artefactos de build
+dist
+
+# Datos reales de clientes / archivos de trabajo (no versionar)
+procesado_*.csv
+*.xlsx
+*.docx
+
 # Logs
 logs
 *.log
