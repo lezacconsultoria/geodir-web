@@ -233,6 +233,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [historial, setHistorial] = useState<Corrida[]>(cargarHistorial);
   const [detIds, setDetIds] = useState<Set<number>>(() => new Set(Object.keys(cargarDetalles()).map(Number)));
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [filtroProv, setFiltroProv] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Muestra en el panel el mapa/gráficos de una corrida guardada
@@ -244,6 +245,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     setPorEstatus(det.porEstatus);
     setStats({ total: c.total, processed: c.total, geolocated: c.geolocalizadas, invalid: c.noValidas });
     setSelectedId(c.id);
+    setFiltroProv('');
     setDone(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -278,6 +280,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     setPuntos([]);
     setPorProvincia([]);
     setPorEstatus(null);
+    setFiltroProv('');
 
     try {
       const res = await processGeocoding(file, { agresivo }, (msg, prog, st) => {
@@ -510,17 +513,35 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           )}
 
           {/* Mapa */}
-          {puntos.length > 0 && (
+          {puntos.length > 0 && (() => {
+            const provincias = [...new Set(puntos.map(p => p.provincia).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+            const puntosFiltrados = filtroProv ? puntos.filter(p => p.provincia === filtroProv) : puntos;
+            return (
             <div className="card span-2">
-              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.25rem' }}>
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.05rem', fontWeight: 700, marginBottom: '1.25rem', flexWrap: 'wrap' }}>
                 <MapIcon size={18} color="#60a5fa" /> Mapa de puntos
-                <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-                  {puntos.length.toLocaleString('es-AR')} puntos
+                <select
+                  value={filtroProv}
+                  onChange={e => setFiltroProv(e.target.value)}
+                  style={{
+                    marginLeft: 'auto', background: 'rgba(15,23,42,0.6)', border: '1px solid var(--border)',
+                    color: 'var(--text-main)', borderRadius: '0.5rem', padding: '0.4rem 0.7rem',
+                    fontSize: '0.82rem', fontWeight: 500, fontFamily: 'inherit', cursor: 'pointer',
+                  }}
+                >
+                  <option value="">Todas las provincias</option>
+                  {provincias.map(prov => <option key={prov} value={prov}>{prov}</option>)}
+                </select>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                  {puntosFiltrados.length.toLocaleString('es-AR')} puntos
                 </span>
               </h2>
-              <ResultsMap puntos={puntos} />
+              {puntosFiltrados.length > 0
+                ? <ResultsMap puntos={puntosFiltrados} />
+                : <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No hay puntos en {filtroProv}.</p>}
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
