@@ -1,3 +1,17 @@
+# Env / secretos
+.env
+.env.local
+.env.*.local
+
+# NOTA: dist/ se versiona a propósito — el deploy en Hostinger sirve esa carpeta.
+# Ojo: el build hornea VITE_GEMINI_API_KEY dentro del JS de dist/, así que la key
+# queda pública en el sitio y en el repo. Restringíla por dominio y cuota en Google.
+
+# Datos reales de clientes / archivos de trabajo (no versionar)
+procesado_*.csv
+*.xlsx
+*.docx
+
 # Logs
 logs
 *.log
